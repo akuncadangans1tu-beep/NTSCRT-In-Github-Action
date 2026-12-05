@@ -1,0 +1,121 @@
+name: VHS Effect (NTSCRT)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "URL langsung ke video/gambar, atau path file di repo (mis. input.mp4)"
+        required: true
+        default: ""
+      look:
+        description: "Nama look bawaan (daftar lengkap muncul di step 'Daftar look' / artifact looks.json)"
+        required: true
+        default: "90s VHS bootleg"
+      format:
+        description: "Format output"
+        type: choice
+        options: [mp4, gif]
+        default: mp4
+      long_edge:
+        description: "Sisi terpanjang output px (kecil = cepat, mis. 480/640)"
+        default: "640"
+      duration:
+        description: "Durasi detik — hanya dipakai kalau sumber gambar statis"
+        default: "5"
+      extra_args:
+        description: "Argumen tambahan, mis. --vcr-set tape_speed=EP,tracking_offset=0.4"
+        default: ""
+      version:
+        description: "Tag rilis NTSCRT (mis. v0.30.4). Kosong = terbaru"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      # Runner tidak punya GPU: paksa backend D3D12, wgpu jatuh ke WARP (software).
+      # Persis seperti CI resmi NTSCRT (.github/workflows/windows-port.yml).
+      NTSCRT_BACKEND: dx12
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download NTSCRT (Windows x64)
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:VERSION)) {
+            gh release download --repo finnmckenty/NTSCRT --pattern "*-windows-x64.zip" --dir dl
+          } else {
+            gh release download $env:VERSION --repo finnmckenty/NTSCRT --pattern "*-windows-x64.zip" --dir dl
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Gagal download rilis NTSCRT" }
+          $zip = Get-ChildItem dl -Filter *-windows-x64.zip | Select-Object -First 1
+          Expand-Archive -Path $zip.FullName -DestinationPath app
+          $cli = Get-ChildItem app -Recurse -Filter ntscrt-cli.exe | Select-Object -First 1
+          if (-not $cli) { throw "ntscrt-cli.exe tidak ditemukan di dalam zip" }
+          "CLI=$($cli.FullName)" >> $env:GITHUB_ENV
+          Write-Host "CLI: $($cli.FullName)"
+
+      - name: Siapkan sumber
+        shell: pwsh
+        env:
+          SOURCE: ${{ inputs.source }}
+        run: |
+          if ($env:SOURCE -match '^https?://') {
+            $ext = [IO.Path]::GetExtension(([Uri]$env:SOURCE).AbsolutePath)
+            if (-not $ext) { $ext = ".mp4" }
+            curl.exe -L --fail --retry 3 -o "input$ext" "$env:SOURCE"
+            if ($LASTEXITCODE -ne 0) { throw "Gagal download sumber" }
+            "SRC=input$ext" >> $env:GITHUB_ENV
+          } else {
+            if (-not (Test-Path $env:SOURCE)) { throw "File tidak ada di repo: $env:SOURCE" }
+            "SRC=$env:SOURCE" >> $env:GITHUB_ENV
+          }
+
+      - name: Daftar look (referensi)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          & $env:CLI looks > out\looks.json
+          if ($LASTEXITCODE -ne 0) { throw "Gagal ambil daftar look" }
+          $json = Get-Content out\looks.json -Raw | ConvertFrom-Json
+          Write-Host "Look bawaan yang tersedia:"
+          $json.looks | ForEach-Object { " - " + $_.name }
+
+      - name: Render VHS
+        shell: pwsh
+        env:
+          LOOK: ${{ inputs.look }}
+          FORMAT: ${{ inputs.format }}
+          LONG_EDGE: ${{ inputs.long_edge }}
+          DURATION: ${{ inputs.duration }}
+          EXTRA: ${{ inputs.extra_args }}
+        run: |
+          $src = $env:SRC
+          $isStill = $src -match '\.(png|jpe?g)$'
+          $outFile = if ($env:FORMAT -eq 'gif') { 'out\vhs.gif' } else { 'out\vhs.mp4' }
+          $cliArgs = @('render', $src, '-o', $outFile, '--look', $env:LOOK)
+          if ($env:FORMAT -eq 'gif') {
+            $cliArgs += @('--gif-width', $env:LONG_EDGE, '--gif-fps', '12')
+          } else {
+            $cliArgs += @('--long-edge', $env:LONG_EDGE)
+          }
+          if ($isStill) { $cliArgs += @('--duration', $env:DURATION) }
+          if ($env:EXTRA) { $cliArgs += ($env:EXTRA -split '\s+' | Where-Object { $_ }) }
+          Write-Host "ntscrt-cli $($cliArgs -join ' ')"
+          & $env:CLI @cliArgs
+          if ($LASTEXITCODE -ne 0) { throw "Render gagal (exit $LASTEXITCODE)" }
+          Get-ChildItem out
+
+      - name: Upload hasil
+        uses: actions/upload-artifact@v4
+        with:
+          name: vhs-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error
