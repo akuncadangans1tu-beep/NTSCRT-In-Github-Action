@@ -1,0 +1,42 @@
+name: Import NTSCRT (web-only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo kamu
+        uses: actions/checkout@v4
+
+      - name: Ambil NTSCRT branch main (tanpa tag)
+        run: |
+          git clone --single-branch --branch main --depth 1 \
+            https://github.com/finnmckenty/NTSCRT.git /tmp/upstream
+          rm -rf /tmp/upstream/.git
+
+      - name: Salin ke repo kamu
+        run: |
+          # --delete: biar sinkron persis dengan upstream saat dijalankan ulang.
+          # --exclude .github/workflows/: CI bawaan upstream TIDAK ikut disalin,
+          # dan vhs.yml + import.yml milik kita TIDAK ikut terhapus.
+          rsync -a --delete \
+            --exclude='.git/' \
+            --exclude='.github/workflows/' \
+            /tmp/upstream/ ./
+
+      - name: Commit & push
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Sudah terbaru, tidak ada perubahan."
+          else
+            git commit -m "Sync NTSCRT main $(date -u +%Y-%m-%d)"
+            git push origin HEAD:main
+          fi
