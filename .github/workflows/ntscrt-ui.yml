@@ -1,0 +1,120 @@
+name: NTSCRT UI Sementara (browser)
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Lama sesi (menit), 30-60 disarankan"
+        default: "45"
+      vnc_password:
+        description: "Password VNC (maks 8 karakter)"
+        default: "ntscrt45"
+      version:
+        description: "Tag rilis NTSCRT (kosong = terbaru)"
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ntscrt-ui
+  cancel-in-progress: false
+
+jobs:
+  ui:
+    # macos-15 arm64 = M1 dengan GPU Metal asli; NTSCRT butuh macOS 14+.
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VNC_PASS: ${{ inputs.vnc_password }}
+      MINUTES: ${{ inputs.minutes }}
+    steps:
+      - name: Download & pasang NTSCRT
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -e
+          if [ -z "$VERSION" ]; then
+            gh release download --repo finnmckenty/NTSCRT --pattern "*.dmg" --dir dl
+          else
+            gh release download "$VERSION" --repo finnmckenty/NTSCRT --pattern "*.dmg" --dir dl
+          fi
+          mkdir -p /tmp/ntscrt-vol
+          hdiutil attach dl/*.dmg -nobrowse -quiet -mountpoint /tmp/ntscrt-vol
+          APP=$(find /tmp/ntscrt-vol -maxdepth 1 -name '*.app' | head -1)
+          [ -n "$APP" ] || { echo "::error::App tidak ditemukan di DMG"; exit 1; }
+          cp -R "$APP" /Applications/
+          xattr -dr com.apple.quarantine "/Applications/$(basename "$APP")" || true
+          echo "APP_NAME=$(basename "$APP")" >> "$GITHUB_ENV"
+
+      - name: Aktifkan VNC bawaan macOS (dengan password)
+        shell: bash
+        run: |
+          set -e
+          KICK=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
+          sudo "$KICK" -activate -configure -access -on -privs -all \
+            -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$VNC_PASS" \
+            -restart -agent
+          caffeinate -dimsu -t $((MINUTES * 60 + 300)) &
+
+      - name: Pasang noVNC + websockify + cloudflared
+        shell: bash
+        run: |
+          set -e
+          python3 -m pip install --quiet websockify
+          curl -sL https://github.com/novnc/noVNC/archive/refs/tags/v1.6.0.zip -o novnc.zip
+          unzip -q novnc.zip
+          curl -sL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz -o cf.tgz
+          tar -xzf cf.tgz
+          chmod +x cloudflared
+
+      - name: Jalankan bridge & tunnel, buka NTSCRT
+        shell: bash
+        run: |
+          set -e
+          nohup python3 -m websockify --web "$PWD/noVNC-1.6.0" 6080 127.0.0.1:5900 > websockify.log 2>&1 &
+          sleep 2
+          nohup ./cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate > cf.log 2>&1 &
+          URL=""
+          for i in $(seq 1 45); do
+            URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' cf.log | head -1 || true)
+            [ -n "$URL" ] && break
+            sleep 2
+          done
+          [ -n "$URL" ] || { echo "::error::Tunnel tidak naik"; tail -20 cf.log; exit 1; }
+          open -a "/Applications/$APP_NAME"
+          FULL="$URL/vnc.html?autoconnect=true&resize=scale&password=$VNC_PASS"
+          {
+            echo "## 🖥️ UI NTSCRT sementara"
+            echo ""
+            echo "**[KLIK DI SINI untuk membuka UI]($FULL)**"
+            echo ""
+            echo "- Password VNC: \`$VNC_PASS\` (sudah otomatis terisi di link)"
+            echo "- Sesi hidup ±$MINUTES menit, lalu URL mati permanen."
+            echo "- Jangan bagikan link ini ke siapa pun."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "URL: $FULL"
+
+      - name: Jaga sesi tetap hidup
+        shell: bash
+        run: |
+          for i in $(seq 1 "$MINUTES"); do
+            if ! pgrep -f cloudflared > /dev/null; then
+              echo "::error::Tunnel mati di menit ke-$i"; tail -20 cf.log; exit 1
+            fi
+            echo "Sesi hidup: menit $i/$MINUTES"
+            sleep 60
+          done
+          echo "Waktu sesi habis."
+
+      - name: Beres-beres
+        if: always()
+        shell: bash
+        run: |
+          KICK=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
+          sudo "$KICK" -deactivate -configure -access -off || true
+          pkill -f cloudflared || true
+          pkill -f websockify || true
+          hdiutil detach /tmp/ntscrt-vol -force || true
