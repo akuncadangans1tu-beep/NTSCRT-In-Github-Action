@@ -1,81 +1,46 @@
-name: VHS Semua Preset (NTSCRT)
+name: VHS Effect (NTSCRT)
 
 on:
   workflow_dispatch:
     inputs:
       source:
-        description: "URL langsung ke video/gambar, atau path file di repo"
+        description: "URL langsung ke video/gambar, atau path file di repo (mis. input.mp4)"
         required: true
-        default: "https://cdn.aceimg.com/5xkzviE3H.mp4"
-      looks:
-        description: "'all' = semua preset di folder presets/, atau daftar nama dipisah koma"
-        default: "all"
+        default: ""
+      look:
+        description: "Nama look bawaan (daftar lengkap muncul di step 'Daftar look' / artifact looks.json)"
+        required: true
+        default: "90s VHS bootleg"
       format:
         description: "Format output"
         type: choice
         options: [mp4, gif]
         default: mp4
-      pre_scale:
-        description: "Lebar sumber dikecilkan ke px ini SEBELUM render (0 = matikan). Paling ngefek ke kecepatan"
-        default: "480"
       long_edge:
-        description: "Sisi terpanjang output px"
-        default: "480"
+        description: "Sisi terpanjang output px (kecil = cepat, mis. 480/640)"
+        default: "640"
       duration:
-        description: "Durasi detik — hanya untuk sumber gambar statis"
+        description: "Durasi detik — hanya dipakai kalau sumber gambar statis"
         default: "5"
-      max_parallel:
-        description: "Jumlah render paralel (plan Free maks 20 job bersamaan)"
-        default: "6"
+      extra_args:
+        description: "Argumen tambahan, mis. --vcr-set tape_speed=EP,tracking_offset=0.4"
+        default: ""
       version:
-        description: "Tag rilis NTSCRT (kosong = terbaru)"
+        description: "Tag rilis NTSCRT (mis. v0.30.4). Kosong = terbaru"
         default: ""
 
 permissions:
   contents: read
 
 jobs:
-  setup:
-    runs-on: ubuntu-latest
-    outputs:
-      looks: ${{ steps.list.outputs.looks }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Susun daftar look
-        id: list
-        shell: bash
-        env:
-          LOOKS_INPUT: ${{ inputs.looks }}
-        run: |
-          if [ ! -d presets ]; then
-            echo "::error::Folder presets/ tidak ada di repo. Jalankan workflow 'Import NTSCRT' dulu."
-            exit 1
-          fi
-          if [ "$(echo "$LOOKS_INPUT" | tr -d '[:space:]' | tr 'A-Z' 'a-z')" = "all" ]; then
-            find presets -maxdepth 1 -name '*.json' -printf '%f\n' | sed 's/\.json$//' | sort > looks.txt
-          else
-            echo "$LOOKS_INPUT" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$' > looks.txt
-          fi
-          while IFS= read -r n; do
-            [ -f "presets/$n.json" ] || echo "::warning::Look tidak ditemukan di presets/: $n"
-          done < looks.txt
-          echo "looks=$(jq -R -s -c 'split("\n") | map(select(length > 0))' looks.txt)" >> "$GITHUB_OUTPUT"
-          echo "Total look: $(wc -l < looks.txt)"; cat looks.txt
-
   render:
-    needs: setup
-    name: "Render: ${{ matrix.look }}"
     runs-on: windows-latest
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
-      matrix:
-        look: ${{ fromJSON(needs.setup.outputs.looks) }}
+    timeout-minutes: 120
     env:
+      # Runner tidak punya GPU: paksa backend D3D12, wgpu jatuh ke WARP (software).
+      # Persis seperti CI resmi NTSCRT (.github/workflows/windows-port.yml).
       NTSCRT_BACKEND: dx12
       GH_TOKEN: ${{ github.token }}
-      LOOK: ${{ matrix.look }}
     steps:
       - uses: actions/checkout@v4
 
@@ -93,8 +58,9 @@ jobs:
           $zip = Get-ChildItem dl -Filter *-windows-x64.zip | Select-Object -First 1
           Expand-Archive -Path $zip.FullName -DestinationPath app
           $cli = Get-ChildItem app -Recurse -Filter ntscrt-cli.exe | Select-Object -First 1
-          if (-not $cli) { throw "ntscrt-cli.exe tidak ditemukan" }
+          if (-not $cli) { throw "ntscrt-cli.exe tidak ditemukan di dalam zip" }
           "CLI=$($cli.FullName)" >> $env:GITHUB_ENV
+          Write-Host "CLI: $($cli.FullName)"
 
       - name: Siapkan sumber
         shell: pwsh
@@ -112,46 +78,28 @@ jobs:
             "SRC=$env:SOURCE" >> $env:GITHUB_ENV
           }
 
-      - name: Perkecil sumber (ffmpeg)
-        shell: pwsh
-        env:
-          PRE_SCALE: ${{ inputs.pre_scale }}
-        run: |
-          $pre = [int]$env:PRE_SCALE
-          if ($pre -le 0) { Write-Host "pre_scale dimatikan"; exit 0 }
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
-          $src = $env:SRC
-          $isStill = $src -match '\.(png|jpe?g)$'
-          $dst = if ($isStill) { 'prescaled.png' } else { 'prescaled.mp4' }
-          $vf = "scale='trunc(min($pre,iw)/2)*2':-2"
-          if ($isStill) {
-            ffmpeg -y -i $src -vf $vf $dst
-          } else {
-            ffmpeg -y -i $src -vf $vf -c:v libx264 -crf 20 -preset veryfast -c:a aac -b:a 128k $dst
-          }
-          if ($LASTEXITCODE -ne 0) { throw "ffmpeg gagal" }
-          "SRC=$dst" >> $env:GITHUB_ENV
-
-      - name: Nama aman untuk file & artifact
-        id: meta
+      - name: Daftar look (referensi)
         shell: pwsh
         run: |
-          $safe = ($env:LOOK -replace '[^A-Za-z0-9]+','-').Trim('-')
-          "SAFE=$safe" >> $env:GITHUB_ENV
-          "safe=$safe" >> $env:GITHUB_OUTPUT
+          New-Item -ItemType Directory -Force out | Out-Null
+          & $env:CLI looks > out\looks.json
+          if ($LASTEXITCODE -ne 0) { throw "Gagal ambil daftar look" }
+          $json = Get-Content out\looks.json -Raw | ConvertFrom-Json
+          Write-Host "Look bawaan yang tersedia:"
+          $json.looks | ForEach-Object { " - " + $_.name }
 
       - name: Render VHS
         shell: pwsh
         env:
+          LOOK: ${{ inputs.look }}
           FORMAT: ${{ inputs.format }}
           LONG_EDGE: ${{ inputs.long_edge }}
           DURATION: ${{ inputs.duration }}
+          EXTRA: ${{ inputs.extra_args }}
         run: |
-          New-Item -ItemType Directory -Force out | Out-Null
           $src = $env:SRC
           $isStill = $src -match '\.(png|jpe?g)$'
-          $ext = if ($env:FORMAT -eq 'gif') { 'gif' } else { 'mp4' }
-          $outFile = "out\$($env:SAFE).$ext"
+          $outFile = if ($env:FORMAT -eq 'gif') { 'out\vhs.gif' } else { 'out\vhs.mp4' }
           $cliArgs = @('render', $src, '-o', $outFile, '--look', $env:LOOK)
           if ($env:FORMAT -eq 'gif') {
             $cliArgs += @('--gif-width', $env:LONG_EDGE, '--gif-fps', '12')
@@ -159,33 +107,15 @@ jobs:
             $cliArgs += @('--long-edge', $env:LONG_EDGE)
           }
           if ($isStill) { $cliArgs += @('--duration', $env:DURATION) }
+          if ($env:EXTRA) { $cliArgs += ($env:EXTRA -split '\s+' | Where-Object { $_ }) }
           Write-Host "ntscrt-cli $($cliArgs -join ' ')"
           & $env:CLI @cliArgs
           if ($LASTEXITCODE -ne 0) { throw "Render gagal (exit $LASTEXITCODE)" }
+          Get-ChildItem out
 
-      - name: Upload hasil look ini
+      - name: Upload hasil
         uses: actions/upload-artifact@v4
         with:
-          name: look-${{ steps.meta.outputs.safe }}
+          name: vhs-${{ github.run_number }}
           path: out/
           if-no-files-found: error
-          retention-days: 1
-
-  gabung:
-    needs: render
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Gabungkan semua hasil
-        uses: actions/download-artifact@v4
-        with:
-          pattern: look-*
-          merge-multiple: true
-          path: hasil
-      - name: Upload satu zip gabungan
-        uses: actions/upload-artifact@v4
-        with:
-          name: vhs-semua-${{ github.run_number }}
-          path: hasil/
-          if-no-files-found: warn
-          retention-days: 30
