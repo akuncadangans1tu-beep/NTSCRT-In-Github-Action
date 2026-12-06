@@ -59,11 +59,12 @@ jobs:
             -restart -agent
           caffeinate -dimsu -t $((MINUTES * 60 + 300)) &
 
-      - name: Pasang noVNC + websockify + cloudflared
+      - name: Pasang noVNC + websockify (venv) + cloudflared
         shell: bash
         run: |
           set -e
-          python3 -m pip install --quiet websockify
+          python3 -m venv venv
+          ./venv/bin/pip install --quiet websockify
           curl -sL https://github.com/novnc/noVNC/archive/refs/tags/v1.6.0.zip -o novnc.zip
           unzip -q novnc.zip
           curl -sL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz -o cf.tgz
@@ -74,7 +75,7 @@ jobs:
         shell: bash
         run: |
           set -e
-          nohup python3 -m websockify --web "$PWD/noVNC-1.6.0" 6080 127.0.0.1:5900 > websockify.log 2>&1 &
+          nohup ./venv/bin/python -m websockify --web "$PWD/noVNC-1.6.0" 6080 127.0.0.1:5900 > websockify.log 2>&1 &
           sleep 2
           nohup ./cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate > cf.log 2>&1 &
           URL=""
