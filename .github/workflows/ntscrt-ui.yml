@@ -49,14 +49,23 @@ jobs:
           xattr -dr com.apple.quarantine "/Applications/$(basename "$APP")" || true
           echo "APP_NAME=$(basename "$APP")" >> "$GITHUB_ENV"
 
-      - name: Set password akun + aktifkan VNC macOS
+      - name: Siapkan akun login + aktifkan VNC macOS
         shell: bash
         run: |
           set -e
           USER_NAME=$(whoami)
-          echo "USER_NAME=$USER_NAME" >> "$GITHUB_ENV"
-          # Password akun macOS runner = password VNC pilihanmu (tanpa tebak-tebakan)
-          sudo dscl . -passwd "/Users/$USER_NAME" "$VNC_PASS"
+          LOGIN_USER="$USER_NAME"
+          # Coba reset password akun runner; verifikasi benar-benar berlaku.
+          if sudo sysadminctl -resetPasswordFor "$USER_NAME" -newPassword "$VNC_PASS" >reset.log 2>&1 \
+             && dscl . -authonly "$USER_NAME" "$VNC_PASS" >/dev/null 2>&1; then
+            echo "Password akun $USER_NAME berhasil disetel."
+          else
+            echo "Reset ditolak, membuat user admin baru 'vnc':"
+            cat reset.log || true
+            sudo sysadminctl -addUser vnc -fullName vnc -password "$VNC_PASS" -admin
+            LOGIN_USER="vnc"
+          fi
+          echo "LOGIN_USER=$LOGIN_USER" >> "$GITHUB_ENV"
           defaults write com.apple.screensaver askForPassword -int 0 || true
           KICK=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
           sudo "$KICK" -activate -configure -allowAccessFor -allUsers -privs -all \
@@ -90,7 +99,7 @@ jobs:
             sleep 2
           done
           [ -n "$URL" ] || { echo "::error::Tunnel tidak naik"; tail -20 cf.log; exit 1; }
-          open -a "/Applications/$APP_NAME"
+          open -a "/Applications/$APP_NAME" || true
           FULL="$URL/vnc.html?autoconnect=true&resize=scale&password=$VNC_PASS"
           {
             echo "## 🖥️ UI NTSCRT sementara"
@@ -98,12 +107,13 @@ jobs:
             echo "**[KLIK DI SINI untuk membuka UI]($FULL)**"
             echo ""
             echo "- Password VNC: \`$VNC_PASS\` (otomatis terisi di link)"
-            echo "- Kalau layar login macOS muncul: user \`$USER_NAME\`, password \`$VNC_PASS\`"
+            echo "- **Login macOS: user \`$LOGIN_USER\`, password \`$VNC_PASS\`**"
+            echo "- Kalau login pakai \`vnc\`: setelah masuk desktop, buka NTSCRT lewat Spotlight (Cmd+Space → ketik NTSCRT → Enter)"
             echo "- Sesi hidup ±$MINUTES menit, lalu URL mati permanen."
             echo "- Jangan bagikan link ini ke siapa pun."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "URL: $FULL"
-          echo "Login macOS: $USER_NAME / $VNC_PASS"
+          echo "Login macOS: $LOGIN_USER / $VNC_PASS"
 
       - name: Jaga sesi tetap hidup
         shell: bash
