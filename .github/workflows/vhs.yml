@@ -8,9 +8,65 @@ on:
         required: true
         default: "https://cdn.aceimg.com/5xkzviE3H.mp4"
       look:
-        description: "Nama look bawaan ATAU path file JSON di repo (mis. looks/vhs-custom.json)"
-        required: true
+        description: "Preset bawaan NTSCRT, atau 'custom' untuk pakai file JSON sendiri"
+        type: choice
         default: "90s VHS bootleg"
+        options:
+          # --- VHS / VCR ---
+          - "90s VHS bootleg"
+          - "Clean VHS"
+          - "Mild VHS"
+          - "Medium VHS"
+          - "Damaged VHS - strong"
+          - "VHS with color loss"
+          - "Dirty VCR"
+          - "Dirty VCR + CRT (vertical)"
+          - "Noisy TV broadcast on VHS"
+          - "Tracking Noise up"
+          - "2 second dirty VCR loop"
+          # --- CRT / RF ---
+          - "Clean CRT"
+          - "CRT aperture mask"
+          - "CRT RF edge crawl"
+          - "Low Res"
+          - "Readable Text"
+          - "High Chroma static"
+          # --- Glitch / TV rusak ---
+          - "Glitch 1"
+          - "Glitch 2"
+          - "Glitch 3"
+          - "Glitch loop 1"
+          - "Glitch pop"
+          - "Glitchy title screen"
+          - "V Hold glitch"
+          - "Vertical Freak Out"
+          - "Vertical spike loop"
+          - "Very wavy"
+          - "Wavy loop"
+          - "Gentle waves loop"
+          - "Obliterated"
+          - "2 second glitch"
+          - "2 second glitches"
+          - "2 second mild glitch"
+          - "5 second blips"
+          - "Two blips loop"
+          - "Static loop 1"
+          - "snappy jerks w CRT 2 seconds"
+          # --- Digital (webcam / camcorder / codec) ---
+          - "Webcam (low quality)"
+          - "Chunky webcam"
+          - "Webcam Glitchy Dataloss"
+          - "Cheap camcorder"
+          - "MiniDV tape"
+          - "CD-ROM (low quality)"
+          - "glitchy block video"
+          - "glitchy streaming video"
+          - "glitchy streaming video with noise"
+          # --- File JSON sendiri ---
+          - "custom"
+      look_custom:
+        description: "Path file JSON di repo — hanya dipakai kalau look = custom (mis. looks/vhs-custom.json)"
+        default: ""
       tape:
         description: "Kaset: Brand new/Used/Worn out/Moldy/Vaselined/Chewed/Sticky/Bootleg (kosong = dari look)"
         default: ""
@@ -88,6 +144,7 @@ jobs:
         shell: pwsh
         env:
           LOOK: ${{ inputs.look }}
+          LOOK_CUSTOM: ${{ inputs.look_custom }}
           TAPE: ${{ inputs.tape }}
           DECK: ${{ inputs.deck }}
           VCR_SET: ${{ inputs.vcr_set }}
@@ -97,10 +154,17 @@ jobs:
           EXTRA: ${{ inputs.extra_args }}
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
+          $look = $env:LOOK
+          if ($look -eq 'custom') {
+            if ([string]::IsNullOrWhiteSpace($env:LOOK_CUSTOM)) { throw "look = custom, tapi kolom look_custom kosong" }
+            $look = $env:LOOK_CUSTOM
+          } elseif (-not (Test-Path "presets/$look.json")) {
+            throw "Preset '$look' tidak ada di presets/ repo ini (dropdown mungkin ketinggalan versi setelah sync). Pilih 'custom' + path, atau sync upstream dulu."
+          }
           $src = $env:SRC
           $isStill = $src -match '\.(png|jpe?g)$'
           $outFile = if ($env:FORMAT -eq 'gif') { 'out\vhs.gif' } else { 'out\vhs.mp4' }
-          $cliArgs = @('render', $src, '-o', $outFile, '--look', $env:LOOK)
+          $cliArgs = @('render', $src, '-o', $outFile, '--look', $look)
           if ($env:TAPE)    { $cliArgs += @('--tape', $env:TAPE) }
           if ($env:DECK)    { $cliArgs += @('--deck', $env:DECK) }
           if ($env:VCR_SET) { $cliArgs += @('--vcr-set', $env:VCR_SET) }
