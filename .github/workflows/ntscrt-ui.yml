@@ -49,13 +49,19 @@ jobs:
           xattr -dr com.apple.quarantine "/Applications/$(basename "$APP")" || true
           echo "APP_NAME=$(basename "$APP")" >> "$GITHUB_ENV"
 
-      - name: Siapkan akun login + aktifkan VNC macOS
+      - name: Aktifkan caffeinate SEJAK AWAL
+        shell: bash
+        run: |
+          caffeinate -dimsu -t $((MINUTES * 60 + 300)) &
+          echo "Caffeinate PID: $!"
+
+      - name: Set password akun + aktifkan Screen Sharing (tanpa restart ARD)
         shell: bash
         run: |
           set -e
           USER_NAME=$(whoami)
           LOGIN_USER="$USER_NAME"
-          # Coba reset password akun runner; verifikasi benar-benar berlaku.
+          # Coba reset password akun runner
           if sudo sysadminctl -resetPasswordFor "$USER_NAME" -newPassword "$VNC_PASS" >reset.log 2>&1 \
              && dscl . -authonly "$USER_NAME" "$VNC_PASS" >/dev/null 2>&1; then
             echo "Password akun $USER_NAME berhasil disetel."
@@ -67,11 +73,14 @@ jobs:
           fi
           echo "LOGIN_USER=$LOGIN_USER" >> "$GITHUB_ENV"
           defaults write com.apple.screensaver askForPassword -int 0 || true
+          # Aktifkan screen sharing TANPA -restart -agent (ini yang bikin VNC putus)
           KICK=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
           sudo "$KICK" -activate -configure -allowAccessFor -allUsers -privs -all \
-            -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$VNC_PASS" \
-            -restart -agent
-          caffeinate -dimsu -t $((MINUTES * 60 + 300)) &
+            -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$VNC_PASS"
+          # Set resolusi virtual display (kalau ada VMware Tools)
+          if [ -x "/Library/Application Support/VMware Tools/vmware-resolutionSet" ]; then
+            sudo "/Library/Application Support/VMware Tools/vmware-resolutionSet" 1920 1080 || true
+          fi
 
       - name: Pasang noVNC + websockify (venv) + cloudflared
         shell: bash
@@ -108,14 +117,14 @@ jobs:
             echo ""
             echo "- Password VNC: \`$VNC_PASS\` (otomatis terisi di link)"
             echo "- **Login macOS: user \`$LOGIN_USER\`, password \`$VNC_PASS\`**"
-            echo "- Kalau login pakai \`vnc\`: setelah masuk desktop, buka NTSCRT lewat Spotlight (Cmd+Space → ketik NTSCRT → Enter)"
+            echo "- Kalau layar hitam setelah login: itu keterbatasan VM GitHub Actions (headless). Coba render via CLI (lihat log di bawah)."
             echo "- Sesi hidup ±$MINUTES menit, lalu URL mati permanen."
             echo "- Jangan bagikan link ini ke siapa pun."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "URL: $FULL"
           echo "Login macOS: $LOGIN_USER / $VNC_PASS"
 
-      - name: Jaga sesi tetap hidup
+      - name: Jaga sesi tetap hidup + render CLI sebagai fallback
         shell: bash
         run: |
           for i in $(seq 1 "$MINUTES"); do
