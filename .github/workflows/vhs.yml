@@ -158,9 +158,10 @@ jobs:
           if ($look -eq 'custom') {
             if ([string]::IsNullOrWhiteSpace($env:LOOK_CUSTOM)) { throw "look = custom, tapi kolom look_custom kosong" }
             $look = $env:LOOK_CUSTOM
-          } elseif (-not (Test-Path "presets/$look.json")) {
-            throw "Preset '$look' tidak ada di presets/ repo ini (dropdown mungkin ketinggalan versi setelah sync). Pilih 'custom' + path, atau sync upstream dulu."
+            if (-not (Test-Path $look)) { throw "File look_custom tidak ditemukan: $look" }
           }
+          # Nama preset bawaan TIDAK dicek di repo: semua preset sudah ikut
+          # di dalam zip rilis, dan CLI menolak nama asing dalam hitungan detik.
           $src = $env:SRC
           $isStill = $src -match '\.(png|jpe?g)$'
           $outFile = if ($env:FORMAT -eq 'gif') { 'out\vhs.gif' } else { 'out\vhs.mp4' }
