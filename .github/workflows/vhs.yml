@@ -6,11 +6,20 @@ on:
       source:
         description: "URL langsung ke video/gambar, atau path file di repo (mis. input.mp4)"
         required: true
-        default: ""
+        default: "https://cdn.aceimg.com/5xkzviE3H.mp4"
       look:
-        description: "Nama look bawaan (daftar lengkap muncul di step 'Daftar look' / artifact looks.json)"
+        description: "Nama look bawaan ATAU path file JSON di repo (mis. looks/vhs-custom.json)"
         required: true
         default: "90s VHS bootleg"
+      tape:
+        description: "Kaset: Brand new/Used/Worn out/Moldy/Vaselined/Chewed/Sticky/Bootleg (kosong = dari look)"
+        default: ""
+      deck:
+        description: "Deck: Clean/Dirty heads/Worn heads/Worn transport/Neglected (kosong = dari look)"
+        default: ""
+      vcr_set:
+        description: "Slider VCR manual, mis: tape_dropouts=0.2,head_dirt=0.4,head_switch=0.7 (kosong = dari look)"
+        default: ""
       format:
         description: "Format output"
         type: choice
@@ -23,7 +32,7 @@ on:
         description: "Durasi detik — hanya dipakai kalau sumber gambar statis"
         default: "5"
       extra_args:
-        description: "Argumen tambahan, mis. --vcr-set tape_speed=EP,tracking_offset=0.4"
+        description: "Argumen tambahan lain, mis. --ntsc-set luma_noise_intensity=0.3"
         default: ""
       version:
         description: "Tag rilis NTSCRT (mis. v0.30.4). Kosong = terbaru"
@@ -37,8 +46,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     env:
-      # Runner tidak punya GPU: paksa backend D3D12, wgpu jatuh ke WARP (software).
-      # Persis seperti CI resmi NTSCRT (.github/workflows/windows-port.yml).
       NTSCRT_BACKEND: dx12
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -60,7 +67,6 @@ jobs:
           $cli = Get-ChildItem app -Recurse -Filter ntscrt-cli.exe | Select-Object -First 1
           if (-not $cli) { throw "ntscrt-cli.exe tidak ditemukan di dalam zip" }
           "CLI=$($cli.FullName)" >> $env:GITHUB_ENV
-          Write-Host "CLI: $($cli.FullName)"
 
       - name: Siapkan sumber
         shell: pwsh
@@ -78,29 +84,26 @@ jobs:
             "SRC=$env:SOURCE" >> $env:GITHUB_ENV
           }
 
-      - name: Daftar look (referensi)
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force out | Out-Null
-          & $env:CLI looks > out\looks.json
-          if ($LASTEXITCODE -ne 0) { throw "Gagal ambil daftar look" }
-          $json = Get-Content out\looks.json -Raw | ConvertFrom-Json
-          Write-Host "Look bawaan yang tersedia:"
-          $json.looks | ForEach-Object { " - " + $_.name }
-
       - name: Render VHS
         shell: pwsh
         env:
           LOOK: ${{ inputs.look }}
+          TAPE: ${{ inputs.tape }}
+          DECK: ${{ inputs.deck }}
+          VCR_SET: ${{ inputs.vcr_set }}
           FORMAT: ${{ inputs.format }}
           LONG_EDGE: ${{ inputs.long_edge }}
           DURATION: ${{ inputs.duration }}
           EXTRA: ${{ inputs.extra_args }}
         run: |
+          New-Item -ItemType Directory -Force out | Out-Null
           $src = $env:SRC
           $isStill = $src -match '\.(png|jpe?g)$'
           $outFile = if ($env:FORMAT -eq 'gif') { 'out\vhs.gif' } else { 'out\vhs.mp4' }
           $cliArgs = @('render', $src, '-o', $outFile, '--look', $env:LOOK)
+          if ($env:TAPE)    { $cliArgs += @('--tape', $env:TAPE) }
+          if ($env:DECK)    { $cliArgs += @('--deck', $env:DECK) }
+          if ($env:VCR_SET) { $cliArgs += @('--vcr-set', $env:VCR_SET) }
           if ($env:FORMAT -eq 'gif') {
             $cliArgs += @('--gif-width', $env:LONG_EDGE, '--gif-fps', '12')
           } else {
