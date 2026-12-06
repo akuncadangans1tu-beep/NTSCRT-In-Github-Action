@@ -7,7 +7,7 @@ on:
         description: "Lama sesi (menit), 30-60 disarankan"
         default: "45"
       vnc_password:
-        description: "Password VNC (maks 8 karakter)"
+        description: "Password VNC + login macOS (maks 8 karakter)"
         default: "ntscrt45"
       version:
         description: "Tag rilis NTSCRT (kosong = terbaru)"
@@ -49,12 +49,17 @@ jobs:
           xattr -dr com.apple.quarantine "/Applications/$(basename "$APP")" || true
           echo "APP_NAME=$(basename "$APP")" >> "$GITHUB_ENV"
 
-      - name: Aktifkan VNC bawaan macOS (dengan password)
+      - name: Set password akun + aktifkan VNC macOS
         shell: bash
         run: |
           set -e
+          USER_NAME=$(whoami)
+          echo "USER_NAME=$USER_NAME" >> "$GITHUB_ENV"
+          # Password akun macOS runner = password VNC pilihanmu (tanpa tebak-tebakan)
+          sudo dscl . -passwd "/Users/$USER_NAME" "$VNC_PASS"
+          defaults write com.apple.screensaver askForPassword -int 0 || true
           KICK=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
-          sudo "$KICK" -activate -configure -access -on -privs -all \
+          sudo "$KICK" -activate -configure -allowAccessFor -allUsers -privs -all \
             -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$VNC_PASS" \
             -restart -agent
           caffeinate -dimsu -t $((MINUTES * 60 + 300)) &
@@ -92,11 +97,13 @@ jobs:
             echo ""
             echo "**[KLIK DI SINI untuk membuka UI]($FULL)**"
             echo ""
-            echo "- Password VNC: \`$VNC_PASS\` (sudah otomatis terisi di link)"
+            echo "- Password VNC: \`$VNC_PASS\` (otomatis terisi di link)"
+            echo "- Kalau layar login macOS muncul: user \`$USER_NAME\`, password \`$VNC_PASS\`"
             echo "- Sesi hidup ±$MINUTES menit, lalu URL mati permanen."
             echo "- Jangan bagikan link ini ke siapa pun."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "URL: $FULL"
+          echo "Login macOS: $USER_NAME / $VNC_PASS"
 
       - name: Jaga sesi tetap hidup
         shell: bash
