@@ -12,7 +12,6 @@ on:
         type: choice
         default: "90s VHS bootleg"
         options:
-          # --- VHS / VCR ---
           - "90s VHS bootleg"
           - "Clean VHS"
           - "Mild VHS"
@@ -24,14 +23,12 @@ on:
           - "Noisy TV broadcast on VHS"
           - "Tracking Noise up"
           - "2 second dirty VCR loop"
-          # --- CRT / RF ---
           - "Clean CRT"
           - "CRT aperture mask"
           - "CRT RF edge crawl"
           - "Low Res"
           - "Readable Text"
           - "High Chroma static"
-          # --- Glitch / TV rusak ---
           - "Glitch 1"
           - "Glitch 2"
           - "Glitch 3"
@@ -52,7 +49,6 @@ on:
           - "Two blips loop"
           - "Static loop 1"
           - "snappy jerks w CRT 2 seconds"
-          # --- Digital (webcam / camcorder / codec) ---
           - "Webcam (low quality)"
           - "Chunky webcam"
           - "Webcam Glitchy Dataloss"
@@ -62,10 +58,9 @@ on:
           - "glitchy block video"
           - "glitchy streaming video"
           - "glitchy streaming video with noise"
-          # --- File JSON sendiri ---
           - "custom"
       look_custom:
-        description: "Path file JSON di repo — hanya dipakai kalau look = custom (mis. looks/vhs-custom.json)"
+        description: "Path file JSON di repo — hanya dipakai kalau look = custom"
         default: ""
       tape:
         description: "Kaset: Brand new/Used/Worn out/Moldy/Vaselined/Chewed/Sticky/Bootleg (kosong = dari look)"
@@ -77,19 +72,19 @@ on:
         description: "Slider VCR manual, mis: tape_dropouts=0.2,head_dirt=0.4,head_switch=0.7 (kosong = dari look)"
         default: ""
       pre_scale:
-        description: "TUAS 1: lebar sumber diperkecil ke px ini SEBELUM NTSC (0 = matikan). Penghematan terbesar"
+        description: "Lebar sumber diperkecil ke px ini SEBELUM NTSC (0 = matikan)"
         default: "640"
       fps:
-        description: "TUAS 2: paksa frame rate sumber (0 = asli). 24 halus-ish, 15 = separuh kerja, rasa VHS tetap dapat"
+        description: "Paksa frame rate sumber (0 = asli). 24 atau 15 lebih cepat"
         default: "24"
       max_seconds:
-        description: "TUAS 3: potong ke N detik pertama (0 = penuh)"
+        description: "Potong ke N detik pertama (0 = penuh)"
         default: "0"
       downscale:
-        description: "TUAS 4: lebar retro internal stage VCR/CRT, mis. 320 (kosong = dari look)"
+        description: "Lebar retro internal stage VCR/CRT, mis. 320 (kosong = dari look)"
         default: ""
       crt:
-        description: "TUAS 5: kosong = dari look; 'off' = matikan shader (paling cepat); atau glow_gauss/aperture/easymode/hyllian/royale/crtsim"
+        description: "Kosong = dari look; 'off' = matikan shader (paling cepat); atau glow_gauss/aperture/easymode/hyllian/royale/crtsim"
         default: ""
       format:
         description: "Format output"
@@ -103,14 +98,14 @@ on:
         description: "Durasi detik — hanya dipakai kalau sumber gambar statis"
         default: "5"
       extra_args:
-        description: "Argumen tambahan, mis. --ntsc-set vertical_scale=0.25 (resolusi vertikal NTSC lebih rendah = lebih cepat)"
+        description: "Argumen tambahan, mis. --ntsc-set vertical_scale=0.25"
         default: ""
       version:
         description: "Tag rilis NTSCRT (mis. v0.30.4). Kosong = terbaru"
         default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   render:
@@ -155,7 +150,7 @@ jobs:
             "SRC=$env:SOURCE" >> $env:GITHUB_ENV
           }
 
-      - name: Preprocess sumber (ffmpeg) — pemangkasan waktu terbesar
+      - name: Preprocess sumber (ffmpeg)
         shell: pwsh
         env:
           PRE_SCALE: ${{ inputs.pre_scale }}
@@ -169,13 +164,13 @@ jobs:
           $src = $env:SRC
           $isStill = $src -match '\.(png|jpe?g)$'
           if ($isStill) {
-            if ($pre -le 0) { Write-Host "Gambar: preprocess dilewati"; exit 0 }
+            if ($pre -le 0) { exit 0 }
             ffmpeg -y -i $src -vf "scale='trunc(min($pre,iw)/2)*2':-2" prescaled.png
             if ($LASTEXITCODE -ne 0) { throw "ffmpeg gagal" }
             "SRC=prescaled.png" >> $env:GITHUB_ENV
             exit 0
           }
-          if ($pre -le 0 -and $fps -le 0 -and $max -le 0) { Write-Host "Preprocess dilewati (semua tuas 0)"; exit 0 }
+          if ($pre -le 0 -and $fps -le 0 -and $max -le 0) { exit 0 }
           $vf = @()
           if ($pre -gt 0) { $vf += "scale='trunc(min($pre,iw)/2)*2':-2" }
           if ($fps -gt 0) { $vf += "fps=$fps" }
@@ -184,12 +179,12 @@ jobs:
           $cmd += @('-i', $src)
           if ($vf.Count -gt 0) { $cmd += @('-vf', ($vf -join ',')) }
           $cmd += @('-c:v', 'libx264', '-crf', '18', '-preset', 'veryfast', '-c:a', 'aac', '-b:a', '128k', 'prescaled.mp4')
-          Write-Host "ffmpeg $($cmd -join ' ')"
           ffmpeg @cmd
           if ($LASTEXITCODE -ne 0) { throw "ffmpeg gagal" }
           "SRC=prescaled.mp4" >> $env:GITHUB_ENV
 
       - name: Render VHS
+        id: render
         shell: pwsh
         env:
           LOOK: ${{ inputs.look }}
@@ -213,7 +208,8 @@ jobs:
           }
           $src = $env:SRC
           $isStill = $src -match '\.(png|jpe?g)$'
-          $outFile = if ($env:FORMAT -eq 'gif') { 'out\vhs.gif' } else { 'out\vhs.mp4' }
+          $ext = if ($env:FORMAT -eq 'gif') { 'gif' } else { 'mp4' }
+          $outFile = "out\vhs.$ext"
           $cliArgs = @('render', $src, '-o', $outFile, '--look', $look)
           if ($env:TAPE)      { $cliArgs += @('--tape', $env:TAPE) }
           if ($env:DECK)      { $cliArgs += @('--deck', $env:DECK) }
@@ -230,11 +226,40 @@ jobs:
           Write-Host "ntscrt-cli $($cliArgs -join ' ')"
           & $env:CLI @cliArgs
           if ($LASTEXITCODE -ne 0) { throw "Render gagal (exit $LASTEXITCODE)" }
+          $fileName = "vhs.$ext"
+          "filename=$fileName" >> $env:GITHUB_OUTPUT
+          "filepath=$outFile" >> $env:GITHUB_OUTPUT
           Get-ChildItem out
 
-      - name: Upload hasil
+      - name: Upload artifact (backup zip)
         uses: actions/upload-artifact@v4
         with:
           name: vhs-${{ github.run_number }}
           path: out/
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Buat release & upload video (download langsung, tanpa zip)
+        shell: bash
+        env:
+          FILE: ${{ steps.render.outputs.filepath }}
+          NAME: ${{ steps.render.outputs.filename }}
+          TAG: vhs-${{ github.run_number }}
+          LOOK: ${{ inputs.look }}
+        run: |
+          set -e
+          cp "$FILE" "out/$NAME"
+          gh release create "$TAG" \
+            --title "Render VHS #$TAG" \
+            --notes "Look: **$LOOK** (run #$TAG)" \
+            "out/$NAME"
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${NAME}"
+          {
+            echo "## 🎬 Video siap di-download"
+            echo ""
+            echo "**[⬇ Klik di sini untuk download video langsung (tanpa zip)]($URL)**"
+            echo ""
+            echo "- Look: \`$LOOK\`"
+            echo "- File: \`$NAME\`"
+            echo "- Atau buka tab **Releases** di repo kamu"
+          } >> "$GITHUB_STEP_SUMMARY"
