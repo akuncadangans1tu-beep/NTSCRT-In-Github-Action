@@ -1,0 +1,298 @@
+name: VHS (Fast version)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "URL langsung ke video, atau path file di repo (mis. input.mp4)"
+        required: true
+        default: "https://cdn.aceimg.com/5xkzviE3H.mp4"
+      segments:
+        description: "Jumlah segmen (job paralel). 4-8 masuk akal; makin banyak = makin cepat tapi makin banyak jahitan"
+        default: "4"
+      look:
+        description: "Preset bawaan NTSCRT, atau 'custom' untuk pakai file JSON sendiri"
+        type: choice
+        default: "90s VHS bootleg"
+        options:
+          # --- VHS / VCR ---
+          - "90s VHS bootleg"
+          - "Clean VHS"
+          - "Mild VHS"
+          - "Medium VHS"
+          - "Damaged VHS - strong"
+          - "VHS with color loss"
+          - "Dirty VCR"
+          - "Dirty VCR + CRT (vertical)"
+          - "Noisy TV broadcast on VHS"
+          - "Tracking Noise up"
+          - "2 second dirty VCR loop"
+          # --- CRT / RF ---
+          - "Clean CRT"
+          - "CRT aperture mask"
+          - "CRT RF edge crawl"
+          - "Low Res"
+          - "Readable Text"
+          - "High Chroma static"
+          # --- Glitch / TV rusak ---
+          - "Glitch 1"
+          - "Glitch 2"
+          - "Glitch 3"
+          - "Glitch loop 1"
+          - "Glitch pop"
+          - "Glitchy title screen"
+          - "V Hold glitch"
+          - "Vertical Freak Out"
+          - "Vertical spike loop"
+          - "Very wavy"
+          - "Wavy loop"
+          - "Gentle waves loop"
+          - "Obliterated"
+          - "2 second glitch"
+          - "2 second glitches"
+          - "2 second mild glitch"
+          - "5 second blips"
+          - "Two blips loop"
+          - "Static loop 1"
+          - "snappy jerks w CRT 2 seconds"
+          # --- Digital (webcam / camcorder / codec) ---
+          - "Webcam (low quality)"
+          - "Chunky webcam"
+          - "Webcam Glitchy Dataloss"
+          - "Cheap camcorder"
+          - "MiniDV tape"
+          - "CD-ROM (low quality)"
+          - "glitchy block video"
+          - "glitchy streaming video"
+          - "glitchy streaming video with noise"
+          # --- File JSON sendiri ---
+          - "custom"
+      look_custom:
+        description: "Path file JSON di repo — hanya dipakai kalau look = custom"
+        default: ""
+      tape:
+        description: "Kaset: Brand new/Used/Worn out/Moldy/Vaselined/Chewed/Sticky/Bootleg (kosong = dari look)"
+        default: ""
+      deck:
+        description: "Deck: Clean/Dirty heads/Worn heads/Worn transport/Neglected (kosong = dari look)"
+        default: ""
+      vcr_set:
+        description: "Slider VCR manual, mis: tape_dropouts=0.2,head_dirt=0.4 (kosong = dari look)"
+        default: ""
+      pre_scale:
+        description: "Lebar sumber diperkecil ke px ini sebelum NTSC (0 = matikan)"
+        default: "640"
+      fps:
+        description: "Paksa frame rate (0 = asli). 24 atau 15 lebih cepat"
+        default: "24"
+      max_seconds:
+        description: "Potong ke N detik pertama (0 = penuh)"
+        default: "0"
+      downscale:
+        description: "Lebar retro internal stage VCR/CRT, mis. 320 (kosong = dari look)"
+        default: ""
+      crt:
+        description: "Kosong = dari look; 'off' = matikan shader (paling cepat); atau glow_gauss/aperture/easymode/hyllian/royale/crtsim"
+        default: ""
+      long_edge:
+        description: "Sisi terpanjang output px"
+        default: "640"
+      max_parallel:
+        description: "Job render paralel maks (plan Free batas 20 job bersamaan)"
+        default: "8"
+      extra_args:
+        description: "Argumen tambahan, mis. --ntsc-set vertical_scale=0.25"
+        default: ""
+      version:
+        description: "Tag rilis NTSCRT (kosong = terbaru)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      indices: ${{ steps.split.outputs.indices }}
+      count: ${{ steps.split.outputs.count }}
+      seglen: ${{ steps.split.outputs.seglen }}
+      duration: ${{ steps.split.outputs.duration }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ambil sumber
+        shell: bash
+        env:
+          SOURCE: ${{ inputs.source }}
+        run: |
+          set -e
+          if [[ "$SOURCE" =~ ^https?:// ]]; then
+            curl -L --fail --retry 3 -o input.mp4 "$SOURCE"
+          else
+            [ -f "$SOURCE" ] || { echo "::error::File tidak ada di repo: $SOURCE"; exit 1; }
+            cp "$SOURCE" input.mp4
+          fi
+
+      - name: Preprocess + potong jadi segmen
+        id: split
+        shell: bash
+        env:
+          N: ${{ inputs.segments }}
+          PRE: ${{ inputs.pre_scale }}
+          FPS: ${{ inputs.fps }}
+          MAX: ${{ inputs.max_seconds }}
+        run: |
+          set -e
+          D=$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 input.mp4)
+          L=$(awk -v d="$D" -v n="$N" 'BEGIN{printf "%d", int(d/n)+1}')
+          VF=""
+          if [ "$PRE" -gt 0 ]; then VF="scale='trunc(min($PRE,iw)/2)*2':-2"; fi
+          if [ "$FPS" -gt 0 ]; then
+            if [ -n "$VF" ]; then VF="$VF,fps=$FPS"; else VF="fps=$FPS"; fi
+          fi
+          CMD=(ffmpeg -y)
+          if [ "$MAX" -gt 0 ]; then CMD+=(-t "$MAX"); fi
+          CMD+=(-i input.mp4)
+          if [ -n "$VF" ]; then CMD+=(-vf "$VF"); fi
+          CMD+=(-c:v libx264 -crf 18 -preset veryfast
+                -force_key_frames "expr:gte(t,n_forced*$L)"
+                -c:a aac -b:a 128k
+                -f segment -segment_time "$L" -reset_timestamps 1 seg_%03d.mp4)
+          echo "ffmpeg ${CMD[*]}"
+          "${CMD[@]}"
+          COUNT=$(ls seg_*.mp4 | wc -l)
+          INDICES=$(ls seg_*.mp4 | sed 's/seg_//;s/\.mp4//' | jq -R -s -c 'split("\n")|map(select(length>0))')
+          {
+            echo "indices=$INDICES"
+            echo "count=$COUNT"
+            echo "seglen=$L"
+            echo "duration=$D"
+          } >> "$GITHUB_OUTPUT"
+          echo "Durasi $D s → $COUNT segmen @ ±$L s"
+
+      - name: Upload segmen
+        uses: actions/upload-artifact@v4
+        with:
+          name: segments
+          path: seg_*.mp4
+          if-no-files-found: error
+          retention-days: 1
+
+  render:
+    needs: prepare
+    name: "Segmen ${{ matrix.seg }}"
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix:
+        seg: ${{ fromJSON(needs.prepare.outputs.indices) }}
+    env:
+      NTSCRT_BACKEND: dx12
+      GH_TOKEN: ${{ github.token }}
+      SEG: ${{ matrix.seg }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ambil segmen
+        uses: actions/download-artifact@v4
+        with:
+          name: segments
+          path: segs
+
+      - name: Download NTSCRT (Windows x64)
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:VERSION)) {
+            gh release download --repo finnmckenty/NTSCRT --pattern "*-windows-x64.zip" --dir dl
+          } else {
+            gh release download $env:VERSION --repo finnmckenty/NTSCRT --pattern "*-windows-x64.zip" --dir dl
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Gagal download rilis NTSCRT" }
+          $zip = Get-ChildItem dl -Filter *-windows-x64.zip | Select-Object -First 1
+          Expand-Archive -Path $zip.FullName -DestinationPath app
+          $cli = Get-ChildItem app -Recurse -Filter ntscrt-cli.exe | Select-Object -First 1
+          if (-not $cli) { throw "ntscrt-cli.exe tidak ditemukan di dalam zip" }
+          "CLI=$($cli.FullName)" >> $env:GITHUB_ENV
+
+      - name: Render segmen
+        shell: pwsh
+        env:
+          LOOK: ${{ inputs.look }}
+          LOOK_CUSTOM: ${{ inputs.look_custom }}
+          TAPE: ${{ inputs.tape }}
+          DECK: ${{ inputs.deck }}
+          VCR_SET: ${{ inputs.vcr_set }}
+          DOWNSCALE: ${{ inputs.downscale }}
+          CRT: ${{ inputs.crt }}
+          LONG_EDGE: ${{ inputs.long_edge }}
+          EXTRA: ${{ inputs.extra_args }}
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $look = $env:LOOK
+          if ($look -eq 'custom') {
+            if ([string]::IsNullOrWhiteSpace($env:LOOK_CUSTOM)) { throw "look = custom, tapi kolom look_custom kosong" }
+            $look = $env:LOOK_CUSTOM
+            if (-not (Test-Path $look)) { throw "File look_custom tidak ditemukan: $look" }
+          }
+          $in  = "segs\seg_$($env:SEG).mp4"
+          $out = "out\part_$($env:SEG).mp4"
+          $cliArgs = @('render', $in, '-o', $out, '--look', $look, '--long-edge', $env:LONG_EDGE)
+          if ($env:TAPE)      { $cliArgs += @('--tape', $env:TAPE) }
+          if ($env:DECK)      { $cliArgs += @('--deck', $env:DECK) }
+          if ($env:VCR_SET)   { $cliArgs += @('--vcr-set', $env:VCR_SET) }
+          if ($env:DOWNSCALE) { $cliArgs += @('--downscale', $env:DOWNSCALE) }
+          if ($env:CRT)       { $cliArgs += @('--crt', $env:CRT) }
+          if ($env:EXTRA)     { $cliArgs += ($env:EXTRA -split '\s+' | Where-Object { $_ }) }
+          Write-Host "ntscrt-cli $($cliArgs -join ' ')"
+          & $env:CLI @cliArgs
+          if ($LASTEXITCODE -ne 0) { throw "Render segmen $($env:SEG) gagal (exit $LASTEXITCODE)" }
+
+      - name: Upload hasil segmen
+        uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.seg }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+
+  join:
+    needs: [prepare, render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Ambil semua hasil segmen
+        uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          merge-multiple: true
+          path: parts
+
+      - name: Gabung jadi satu video
+        shell: bash
+        run: |
+          set -e
+          ls parts/part_*.mp4 | sort | sed "s/^/file '/;s/$/'/" > list.txt
+          cat list.txt
+          ffmpeg -y -f concat -safe 0 -i list.txt \
+            -c:v libx264 -crf 18 -preset veryfast -c:a aac -b:a 128k final.mp4
+          {
+            echo "## 🎬 Hasil render paralel"
+            echo ""
+            echo "- Segmen: ${{ needs.prepare.outputs.count }} (masing-masing ±${{ needs.prepare.outputs.seglen }} s dari sumber ${{ needs.prepare.outputs.duration }} s)"
+            echo "- Download artifact **vhs-segments-${{ github.run_number }}**"
+            echo "- Catatan: ada jahitan glitch di batas segmen — itu konsekuensi render paralel."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload hasil akhir
+        uses: actions/upload-artifact@v4
+        with:
+          name: vhs-segments-${{ github.run_number }}
+          path: final.mp4
+          if-no-files-found: error
+          retention-days: 30
