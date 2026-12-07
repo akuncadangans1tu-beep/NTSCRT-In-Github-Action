@@ -1,4 +1,4 @@
-name: VHS (Fast version)
+name: VHS Cepat Paralel (per segmen)
 
 on:
   workflow_dispatch:
@@ -118,9 +118,14 @@ jobs:
       indices: ${{ steps.split.outputs.indices }}
       count: ${{ steps.split.outputs.count }}
       seglen: ${{ steps.split.outputs.seglen }}
-      duration: ${{ steps.split.outputs.duration }}
+      duration: ${{ needs.prepare.outputs.duration }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Pasang ffmpeg + ffprobe
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
 
       - name: Ambil sumber
         shell: bash
@@ -266,6 +271,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Pasang ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
       - name: Ambil semua hasil segmen
         uses: actions/download-artifact@v4
         with:
