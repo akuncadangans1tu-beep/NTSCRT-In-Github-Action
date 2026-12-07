@@ -263,12 +263,14 @@ jobs:
     needs: [prepare, render]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - name: Pasang ffmpeg + gh
+      - name: Pasang ffmpeg
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          # gh sudah tersedia di ubuntu-latest
 
       - name: Ambil semua hasil segmen
         uses: actions/download-artifact@v4
@@ -294,10 +296,14 @@ jobs:
           set -e
           NAME="final-$TAG.mp4"
           mv final.mp4 "$NAME"
-          gh release create "$TAG" \
-            --title "Render VHS paralel #$TAG" \
-            --notes "Look: **$LOOK** · ${{ needs.prepare.outputs.count }} segmen · ±${{ needs.prepare.outputs.seglen }} s per segmen · total sumber ${{ needs.prepare.outputs.duration }} s" \
-            "$NAME"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$NAME" --clobber
+          else
+            gh release create "$TAG" \
+              --title "Render VHS paralel #$TAG" \
+              --notes "Look: **$LOOK** · ${{ needs.prepare.outputs.count }} segmen · ±${{ needs.prepare.outputs.seglen }} s per segmen · total sumber ${{ needs.prepare.outputs.duration }} s" \
+              "$NAME"
+          fi
           URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${NAME}"
           {
             echo "## 🎬 Video siap di-download"
