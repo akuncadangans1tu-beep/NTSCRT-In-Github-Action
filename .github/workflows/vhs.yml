@@ -76,19 +76,34 @@ on:
       vcr_set:
         description: "Slider VCR manual, mis: tape_dropouts=0.2,head_dirt=0.4,head_switch=0.7 (kosong = dari look)"
         default: ""
+      pre_scale:
+        description: "TUAS 1: lebar sumber diperkecil ke px ini SEBELUM NTSC (0 = matikan). Penghematan terbesar"
+        default: "640"
+      fps:
+        description: "TUAS 2: paksa frame rate sumber (0 = asli). 24 halus-ish, 15 = separuh kerja, rasa VHS tetap dapat"
+        default: "24"
+      max_seconds:
+        description: "TUAS 3: potong ke N detik pertama (0 = penuh)"
+        default: "0"
+      downscale:
+        description: "TUAS 4: lebar retro internal stage VCR/CRT, mis. 320 (kosong = dari look)"
+        default: ""
+      crt:
+        description: "TUAS 5: kosong = dari look; 'off' = matikan shader (paling cepat); atau glow_gauss/aperture/easymode/hyllian/royale/crtsim"
+        default: ""
       format:
         description: "Format output"
         type: choice
         options: [mp4, gif]
         default: mp4
       long_edge:
-        description: "Sisi terpanjang output px (kecil = cepat, mis. 480/640)"
+        description: "Sisi terpanjang output px"
         default: "640"
       duration:
         description: "Durasi detik — hanya dipakai kalau sumber gambar statis"
         default: "5"
       extra_args:
-        description: "Argumen tambahan lain, mis. --ntsc-set luma_noise_intensity=0.3"
+        description: "Argumen tambahan, mis. --ntsc-set vertical_scale=0.25 (resolusi vertikal NTSC lebih rendah = lebih cepat)"
         default: ""
       version:
         description: "Tag rilis NTSCRT (mis. v0.30.4). Kosong = terbaru"
@@ -140,6 +155,40 @@ jobs:
             "SRC=$env:SOURCE" >> $env:GITHUB_ENV
           }
 
+      - name: Preprocess sumber (ffmpeg) — pemangkasan waktu terbesar
+        shell: pwsh
+        env:
+          PRE_SCALE: ${{ inputs.pre_scale }}
+          FPS: ${{ inputs.fps }}
+          MAX_SECONDS: ${{ inputs.max_seconds }}
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
+          $pre = [int]$env:PRE_SCALE
+          $fps = [int]$env:FPS
+          $max = [double]$env:MAX_SECONDS
+          $src = $env:SRC
+          $isStill = $src -match '\.(png|jpe?g)$'
+          if ($isStill) {
+            if ($pre -le 0) { Write-Host "Gambar: preprocess dilewati"; exit 0 }
+            ffmpeg -y -i $src -vf "scale='trunc(min($pre,iw)/2)*2':-2" prescaled.png
+            if ($LASTEXITCODE -ne 0) { throw "ffmpeg gagal" }
+            "SRC=prescaled.png" >> $env:GITHUB_ENV
+            exit 0
+          }
+          if ($pre -le 0 -and $fps -le 0 -and $max -le 0) { Write-Host "Preprocess dilewati (semua tuas 0)"; exit 0 }
+          $vf = @()
+          if ($pre -gt 0) { $vf += "scale='trunc(min($pre,iw)/2)*2':-2" }
+          if ($fps -gt 0) { $vf += "fps=$fps" }
+          $cmd = @('-y')
+          if ($max -gt 0) { $cmd += @('-t', "$max") }
+          $cmd += @('-i', $src)
+          if ($vf.Count -gt 0) { $cmd += @('-vf', ($vf -join ',')) }
+          $cmd += @('-c:v', 'libx264', '-crf', '18', '-preset', 'veryfast', '-c:a', 'aac', '-b:a', '128k', 'prescaled.mp4')
+          Write-Host "ffmpeg $($cmd -join ' ')"
+          ffmpeg @cmd
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg gagal" }
+          "SRC=prescaled.mp4" >> $env:GITHUB_ENV
+
       - name: Render VHS
         shell: pwsh
         env:
@@ -148,6 +197,8 @@ jobs:
           TAPE: ${{ inputs.tape }}
           DECK: ${{ inputs.deck }}
           VCR_SET: ${{ inputs.vcr_set }}
+          DOWNSCALE: ${{ inputs.downscale }}
+          CRT: ${{ inputs.crt }}
           FORMAT: ${{ inputs.format }}
           LONG_EDGE: ${{ inputs.long_edge }}
           DURATION: ${{ inputs.duration }}
@@ -160,15 +211,15 @@ jobs:
             $look = $env:LOOK_CUSTOM
             if (-not (Test-Path $look)) { throw "File look_custom tidak ditemukan: $look" }
           }
-          # Nama preset bawaan TIDAK dicek di repo: semua preset sudah ikut
-          # di dalam zip rilis, dan CLI menolak nama asing dalam hitungan detik.
           $src = $env:SRC
           $isStill = $src -match '\.(png|jpe?g)$'
           $outFile = if ($env:FORMAT -eq 'gif') { 'out\vhs.gif' } else { 'out\vhs.mp4' }
           $cliArgs = @('render', $src, '-o', $outFile, '--look', $look)
-          if ($env:TAPE)    { $cliArgs += @('--tape', $env:TAPE) }
-          if ($env:DECK)    { $cliArgs += @('--deck', $env:DECK) }
-          if ($env:VCR_SET) { $cliArgs += @('--vcr-set', $env:VCR_SET) }
+          if ($env:TAPE)      { $cliArgs += @('--tape', $env:TAPE) }
+          if ($env:DECK)      { $cliArgs += @('--deck', $env:DECK) }
+          if ($env:VCR_SET)   { $cliArgs += @('--vcr-set', $env:VCR_SET) }
+          if ($env:DOWNSCALE) { $cliArgs += @('--downscale', $env:DOWNSCALE) }
+          if ($env:CRT)       { $cliArgs += @('--crt', $env:CRT) }
           if ($env:FORMAT -eq 'gif') {
             $cliArgs += @('--gif-width', $env:LONG_EDGE, '--gif-fps', '12')
           } else {
