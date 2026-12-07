@@ -1,0 +1,71 @@
+name: VHS Gabung Ulang (tanpa render)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ID run yang segmennya mau digabung — angka di URL run: /actions/runs/<ID>"
+        required: true
+      tag:
+        description: "Tag release tujuan"
+        required: true
+        default: "vhs-segments-4"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  join:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Pasang ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Ambil part dari run lama
+        uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          merge-multiple: true
+          path: parts
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Gabung jadi satu video
+        shell: bash
+        run: |
+          set -e
+          ls parts/part_*.mp4 | sort | sed "s/^/file '/;s/$/'/" > list.txt
+          cat list.txt
+          ffmpeg -y -f concat -safe 0 -i list.txt \
+            -c:v libx264 -crf 18 -preset veryfast -c:a aac -b:a 128k final.mp4
+
+      - name: Upload ke release (download langsung)
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -e
+          NAME="final-$TAG.mp4"
+          mv final.mp4 "$NAME"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$NAME" --clobber
+          else
+            gh release create "$TAG" \
+              --title "Render VHS paralel #$TAG" \
+              --notes "Digabung ulang dari run $RUN_ID (tanpa render ulang)" \
+              "$NAME"
+          fi
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${NAME}"
+          {
+            echo "## 🎬 Video siap di-download"
+            echo ""
+            echo "**[⬇ Klik di sini untuk download video langsung (tanpa zip)]($URL)**"
+          } >> "$GITHUB_STEP_SUMMARY"
